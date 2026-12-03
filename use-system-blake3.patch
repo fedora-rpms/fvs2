@@ -1,0 +1,119 @@
+diff --git a/go.mod b/go.mod
+index c5089b3..17e3795 100755
+--- a/go.mod
++++ b/go.mod
+@@ -2,6 +2,8 @@ module github.com/fvs-lab/fvs2
+ 
+ go 1.25.0
+ 
++replace github.com/zeebo/blake3 => ./packaging/system-blake3
++
+ require (
+ 	github.com/fvs-lab/core v0.1.3
+ 	github.com/johannesboyne/gofakes3 v1.2.0
+diff --git a/packaging/system-blake3/blake3.go b/packaging/system-blake3/blake3.go
+new file mode 100644
+index 0000000..ee1a7ab
+--- /dev/null
++++ b/packaging/system-blake3/blake3.go
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: MIT
++
++// Package blake3 provides the subset of the Go BLAKE3 API used by FVS2 and
++// FVS Core, backed by the system's official BLAKE3 C library.
++package blake3
++
++/*
++#cgo LDFLAGS: -lblake3
++#include <blake3.h>
++*/
++import "C"
++
++import "unsafe"
++
++const digestSize = C.BLAKE3_OUT_LEN
++
++type Hasher struct {
++	state C.blake3_hasher
++}
++
++func New() *Hasher {
++	h := &Hasher{}
++	C.blake3_hasher_init(&h.state)
++	return h
++}
++
++func (h *Hasher) Write(data []byte) (int, error) {
++	if len(data) > 0 {
++		C.blake3_hasher_update(&h.state, unsafe.Pointer(&data[0]), C.size_t(len(data)))
++	}
++	return len(data), nil
++}
++
++func (h *Hasher) Sum(prefix []byte) []byte {
++	digest := h.digest()
++	return append(prefix, digest[:]...)
++}
++
++func Sum256(data []byte) [digestSize]byte {
++	h := New()
++	_, _ = h.Write(data)
++	return h.digest()
++}
++
++func (h *Hasher) digest() (digest [digestSize]byte) {
++	C.blake3_hasher_finalize(&h.state, (*C.uint8_t)(&digest[0]), C.size_t(len(digest)))
++	return digest
++}
+diff --git a/packaging/system-blake3/blake3_test.go b/packaging/system-blake3/blake3_test.go
+new file mode 100644
+index 0000000..6101495
+--- /dev/null
++++ b/packaging/system-blake3/blake3_test.go
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: MIT
++
++package blake3
++
++import (
++	"bytes"
++	"encoding/hex"
++	"testing"
++)
++
++func TestSum256(t *testing.T) {
++	for _, v := range []struct{ input, want string }{
++		{"", "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"},
++		{"abc", "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"},
++	} {
++		digest := Sum256([]byte(v.input))
++		if got := hex.EncodeToString(digest[:]); got != v.want {
++			t.Errorf("Sum256(%q) = %s, want %s", v.input, got, v.want)
++		}
++	}
++}
++
++func TestStreamingSum(t *testing.T) {
++	h := New()
++	_, _ = h.Write([]byte("a"))
++	first := Sum256([]byte("a"))
++	prefixed := h.Sum([]byte{0xff})
++	if !bytes.Equal(prefixed, append([]byte{0xff}, first[:]...)) {
++		t.Fatalf("Sum did not append the digest to its prefix: %x", prefixed)
++	}
++
++	_, _ = h.Write([]byte("bc"))
++	want := Sum256([]byte("abc"))
++	if got := h.Sum(nil); !bytes.Equal(got, want[:]) {
++		t.Fatalf("streaming digest = %x, want %x", got, want)
++	}
++}
+diff --git a/packaging/system-blake3/go.mod b/packaging/system-blake3/go.mod
+new file mode 100644
+index 0000000..c09c4be
+--- /dev/null
++++ b/packaging/system-blake3/go.mod
+@@ -0,0 +1,3 @@
++module github.com/zeebo/blake3
++
++go 1.25.0
